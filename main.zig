@@ -6,11 +6,11 @@ const World = struct {
     const TileType = enum { empty, source, hub, up, down, left, right };
 
     const Pos = struct {
-        x: usize,
-        y: usize,
+        row: usize,
+        col: usize,
 
         fn eql(self: Pos, other: Pos) bool {
-            return self.x == other.x and self.y == other.y;
+            return self.row == other.row and self.col == other.col;
         }
     };
 
@@ -36,64 +36,71 @@ const World = struct {
 
     fn next(p: Pos, tile: TileType) ?Pos {
         return switch (tile) {
-            .up => if (p.x > 0) .{ .x = p.x - 1, .y = p.y } else null,
-            .down => if (p.x + 1 < height) .{ .x = p.x + 1, .y = p.y } else null,
-            .left => if (p.y > 0) .{ .x = p.x, .y = p.y - 1 } else null,
-            .right, .source => if (p.y + 1 < width) .{ .x = p.x, .y = p.y + 1 } else null,
+            .up => if (p.row > 0) .{ .row = p.row - 1, .col = p.col } else null,
+            .down => if (p.row + 1 < height) .{ .row = p.row + 1, .col = p.col } else null,
+            .left => if (p.col > 0) .{ .row = p.row, .col = p.col - 1 } else null,
+            .right, .source => if (p.col + 1 < width) .{ .row = p.row, .col = p.col + 1 } else null,
             .empty, .hub => null,
         };
     }
 
-    pub fn init(photo: *const [height][width]u8) @This() {
+    pub fn init(photo: *const [height][width]u8) !@This() {
         var map: [height][width]Point = undefined;
-        var source: Pos = undefined;
-        var hub: Pos = undefined;
+        var source: ?Pos = null;
+        var hub: ?Pos = null;
         for (0..height) |i| {
             for (0..width) |j| {
                 map[i][j] = .{ .tile = switch (photo[i][j]) {
                     '.' => .empty,
-                    'S' => .source,
-                    'H' => .hub,
+                    'S' => blk: {
+                        if (source != null) return error.MultipleSources;
+                        source = .{ .row = i, .col = j };
+                        break :blk .source;
+                    },
+                    'H' => blk: {
+                        if (hub != null) return error.MultipleHubs;
+                        hub = .{ .row = i, .col = j };
+                        break :blk .hub;
+                    },
                     '^' => .up,
                     'v' => .down,
                     '<' => .left,
                     '>' => .right,
-                    else => unreachable,
+                    else => return error.InvalidTile,
                 } };
-                if (photo[i][j] == 'S') {
-                    source = .{ .x = i, .y = j };
-                }
-                if (photo[i][j] == 'H') {
-                    hub = .{ .x = i, .y = j };
-                }
             }
         }
-        var p: Pos = source;
-        while (!p.eql(hub)) {
-            const nxt = next(p, map[p.x][p.y].tile);
-            map[nxt.x][nxt.y].father = p;
+        const source_pos = source orelse return error.MissingSource;
+        const hub_pos = hub orelse return error.MissingHub;
+
+        var p: Pos = source_pos;
+        var steps: usize = 0;
+        while (!p.eql(hub_pos)) : (steps += 1) {
+            if (steps >= height * width) return error.BrokenPath;
+            const nxt = next(p, map[p.row][p.col].tile) orelse return error.BrokenPath;
+            map[nxt.row][nxt.col].father = p;
             p = nxt;
         }
-        return .{ .map = map, .source = source, .hub = hub };
+        return .{ .map = map, .source = source_pos, .hub = hub_pos };
     }
 
     pub fn tick(self: *World) void {
         self.ticks += 1;
         if (self.ticks % hub_ticks == 0) {
-            if (self.map[self.hub.x][self.hub.y].item != null) {
-                self.map[self.hub.x][self.hub.y].item = null;
+            if (self.map[self.hub.row][self.hub.col].item != null) {
+                self.map[self.hub.row][self.hub.col].item = null;
                 self.delivered += 1;
             }
         }
         var p: Pos = self.hub;
-        while (self.map[p.x][p.y].father) |father_pos| : (p = father_pos) {
-            if (self.map[p.x][p.y].item == null and self.map[father_pos.x][father_pos.y].item != null) {
-                self.map[p.x][p.y].item = self.map[father_pos.x][father_pos.y].item;
-                self.map[father_pos.x][father_pos.y].item = null;
+        while (self.map[p.row][p.col].father) |father_pos| : (p = father_pos) {
+            if (self.map[p.row][p.col].item == null and self.map[father_pos.row][father_pos.col].item != null) {
+                self.map[p.row][p.col].item = self.map[father_pos.row][father_pos.col].item;
+                self.map[father_pos.row][father_pos.col].item = null;
             }
         }
-        if (self.map[self.source.x][self.source.y].item == null) {
-            self.map[self.source.x][self.source.y].item = switch (self.spawned % 2) {
+        if (self.map[self.source.row][self.source.col].item == null) {
+            self.map[self.source.row][self.source.col].item = switch (self.spawned % 2) {
                 0 => .b,
                 1 => .a,
                 else => unreachable,
@@ -103,11 +110,9 @@ const World = struct {
     }
 
     pub fn render(self: *const World) void {
-        std.debug.print("=== tick {d} | spawned: {d} | delivered: {d} ===\n", .{ self.ticks, self.spawned, self.delivered });
-        var row: usize = 0;
-        while (row < height) : (row += 1) {
-            var col: usize = 0;
-            while (col < width) : (col += 1) {
+        std.debug.print("=== tick {d:0>2} | spawned: {d} | delivered: {d} ===\n", .{ self.ticks, self.spawned, self.delivered });
+        for (0..height) |row| {
+            for (0..width) |col| {
                 std.debug.print(" {s} ", .{if (self.map[row][col].item) |item| switch (item) {
                     .a => "A",
                     .b => "B",
@@ -123,36 +128,35 @@ const World = struct {
             }
             std.debug.print("\n", .{});
         }
+        std.debug.print("\n", .{});
     }
 
     pub fn onBelt(self: *const World) usize {
         var count: usize = 0;
-        var row: usize = 0;
-        while (row < height) : (row += 1) {
-            var col: usize = 0;
-            while (col < width) : (col += 1) {
-                if (self.map[row][col].item != null) count += 1;
+        for (self.map) |row| {
+            for (row) |cell| {
+                if (cell.item != null) count += 1;
             }
         }
         return count;
     }
 };
 
-pub fn main() void {
+pub fn main() !void {
     //输入下面的进行初始化
-    //x=0:  . . . . . . . .
-    //x=1:  . S > > > v . .
-    //x=2:  . . . . . v . .
-    //x=3:  . . H < < < . .
-    //x=4:  . . . . . . . .
-    const map = [5][8]u8{
+    //row=0:  . . . . . . . .
+    //row=1:  . S > > > v . .
+    //row=2:  . . . . . v . .
+    //row=3:  . . H < < < . .
+    //row=4:  . . . . . . . .
+    const map = [World.height][World.width]u8{
         .{ '.', '.', '.', '.', '.', '.', '.', '.' },
         .{ '.', 'S', '>', '>', '>', 'v', '.', '.' },
         .{ '.', '.', '.', '.', '.', 'v', '.', '.' },
         .{ '.', '.', 'H', '<', '<', '<', '.', '.' },
         .{ '.', '.', '.', '.', '.', '.', '.', '.' },
     };
-    var world = World.init(&map);
+    var world = try World.init(&map);
     world.render();
     for (0..25) |_| {
         world.tick();
